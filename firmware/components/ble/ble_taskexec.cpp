@@ -9,7 +9,7 @@
 static const char* TAG = "BLE_TASK";
 
 // Decrypt a data packet and dispatch its payload to the appropriate HID function
-void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
+bool decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
 {
   int64_t t0 = esp_timer_get_time();
 
@@ -24,16 +24,17 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
   if (ret != 0) {
     ESP_LOGE(TAG, "Decryption failed (err %d)", ret);
     stateManager->setState(DROP);
-    return;
+    return true;
   }
 
   pb_istream_t stream = pb_istream_from_buffer(decrypted_bytes, packet->dataLen);
   if (!pb_decode(&stream, toothpaste_EncryptedData_fields, &decrypted)) {
     ESP_LOGE(TAG, "Protobuf decode failed: %s", PB_GET_ERROR(&stream));
-    return;
+    return true;
   }
 
   stateManager->setState(READY);
+  bool receiverReady = true;
 
   switch (decrypted.which_packetData) {
     case toothpaste_EncryptedData_keyboardPacket_tag:
@@ -42,7 +43,7 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       ESP_LOGD(TAG, "KEYBOARD  decrypt=%lldus  len=%lu  slow=%d  msg=\"%.*s\"",
         decryptUs, packet->dataLen, packet->slowMode,
         (int)kp.length, kp.message);
-      sendString(kp.message, kp.length, packet->slowMode);
+      receiverReady = sendString(kp.message, kp.length, packet->slowMode);
       break;
     }
 
@@ -99,6 +100,8 @@ void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session)
       ESP_LOGW(TAG, "UNKNOWN   decrypt=%lldus  tag=%d", decryptUs, decrypted.which_packetData);
       break;
   }
+
+  return receiverReady;
 }
 
 // Send a protobuf ResponsePacket to the client via BLE notify
@@ -148,7 +151,12 @@ void packetTask(void* params)
         ESP_LOGD(TAG, "DATA  raw=%uB  payload=%luB  slow=%d  pkt=%ld/%ld",
           pkt.len, toothPacket.dataLen, toothPacket.slowMode,
           toothPacket.packetNumber, toothPacket.totalPackets);
-        decryptSendString(&toothPacket, session);
+        if (decryptSendString(&toothPacket, session)) {
+          notifyResponsePacket(toothpaste_ResponsePacket_ResponseType_KEEPALIVE, nullptr, 0);
+        }
+        else {
+          ESP_LOGW(TAG, "Receiver not ready; withholding pacing notification");
+        }
       }
       else if (toothPacket.packetID == toothpaste_DataPacket_PacketID_AUTH_PACKET) {
         bool pairing = (stateManager->getState() == PAIRING);

@@ -8,6 +8,10 @@
 #include "IDFHIDMouse.h"
 #include "IDFHIDConsumerControl.h"
 #include "IDFHIDSystemControl.h"
+#include <algorithm>
+
+static const char* TAG = "ESP_HID";
+static const TickType_t HID_QUEUE_SEND_TIMEOUT = pdMS_TO_TICKS(750);
 
 // TODO: tud_hid_report_complete_cb is commented out below. Without it, SendReport
 // holds the semaphore indefinitely if the host never ACKs — the lock() loop in
@@ -73,28 +77,42 @@ size_t sendStringSlow(const char *str, int delayms) {
 }
 
 // Queue a string to be sent via HID
-void sendString(const char *str, bool slowMode)
+bool sendString(const char *str, bool slowMode)
 {
   QueueStringItem item;
   strncpy(item.data, str, MAX_QUEUE_STRING_LEN - 1);
   item.data[MAX_QUEUE_STRING_LEN - 1] = '\0';
-  xQueueSend(reportQueue, &item, 0);
+  item.length = strnlen(item.data, MAX_QUEUE_STRING_LEN - 1);
+
+  if (xQueueSend(reportQueue, &item, HID_QUEUE_SEND_TIMEOUT) != pdTRUE) {
+    ESP_LOGW(TAG, "HID report queue full; dropping keyboard string");
+    return false;
+  }
+
+  return true;
 }
 
 // Queue a string with specified length
-void sendString(const char *str, uint8_t stringLen, bool slowMode)
+bool sendString(const char *str, uint8_t stringLen, bool slowMode)
 {
   QueueStringItem item;
-  size_t copyLen = stringLen;
+  size_t copyLen = std::min<size_t>(stringLen, MAX_QUEUE_STRING_LEN - 1);
   memcpy(item.data, str, copyLen);
   item.data[copyLen] = '\0';
-  xQueueSend(reportQueue, &item, 0);
+  item.length = copyLen;
+
+  if (xQueueSend(reportQueue, &item, HID_QUEUE_SEND_TIMEOUT) != pdTRUE) {
+    ESP_LOGW(TAG, "HID report queue full; dropping keyboard string");
+    return false;
+  }
+
+  return true;
 }
 
 // Print a toothpaste_KeyboardPacket's message
-void sendString(toothpaste_KeyboardPacket& packet, bool slowMode)
+bool sendString(toothpaste_KeyboardPacket& packet, bool slowMode)
 {
-  sendString(packet.message, packet.length, slowMode);
+  return sendString(packet.message, packet.length, slowMode);
 }
 
 void stringTest(){
