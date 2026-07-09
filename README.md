@@ -76,6 +76,12 @@ The [USB Rubber Ducky by Hak5](https://hak5.org/products/usb-rubber-ducky?varian
 
 ```The 'button' is GPIO0 (often labeled BOOT on ESP32 dev boards)```
 
+## ESP32-S3 development boards
+
+Generic ESP32-S3 development boards without the ATECC608B secure element should use the software crypto firmware variant, for example `ToothPasteFirmware_8MB_MBEDTLS.bin` from the release artifacts. This is the right starting point for common ESP32-S3 N16R8 boards: the board may have 16 MB flash and 8 MB PSRAM, but the 8 MB ToothPaste image is valid as long as the firmware and partition table fit inside that range.
+
+Use the ATECC firmware only for ToothPaste hardware, or compatible custom hardware, with a correctly wired and provisioned ATECC608B. If your board's RGB LED is on a different GPIO, use the closest LED-specific MBEDTLS artifact or build from source with `CONFIG_TOOTHPASTE_RGB_LED_PIN` set for that board.
+
 # Full setup 🛠️
 
 If for some reason the easy mode doesn't end up working (often because i messed up the deployment) you can build the entire project from source. 
