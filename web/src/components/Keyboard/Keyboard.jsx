@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Button } from "@material-tailwind/react";
+import { EyeIcon, EyeSlashIcon } from "@heroicons/react/24/outline";
 const keys = [
   [ // Row 0
     { eventCode: "Escape", label: "ESC", width: "w-12 mr-14" },
@@ -130,6 +131,7 @@ const Keyboard = ({ listenerRef, deviceStatus }) => {
 
     const [backgroundColor, setBackgroundColor] = useState("");
     const [showKeyboard, setShowKeyboard] = useState(false);
+    const [showHistory, setShowHistory] = useState(true);
 
     const comboTimestamps = useRef({});
     const activeKeysRef = useRef(new Set());
@@ -163,6 +165,25 @@ const Keyboard = ({ listenerRef, deviceStatus }) => {
                     ${showKeyboard ? "bg-white text-ink" : "bg-ink "}`}
             >
                 Keyboard
+            </Button>
+        );
+    }
+
+    function ShowHistoryButton() {
+        const handleToggle = () => setShowHistory((prev) => !prev);
+        const Icon = showHistory ? EyeIcon : EyeSlashIcon;
+
+        return (
+            <Button
+                variant="outline"
+                title={showHistory ? "Hide sent key history" : "Show sent key history"}
+                aria-pressed={showHistory}
+                onClick={handleToggle}
+                className={`flex shrink-0 items-center gap-2 px-3 py-2 border border-dust text-sm font-bold normal-case text-text hover:bg-white hover:text-ink
+                    ${showHistory ? "bg-ink" : "bg-white text-ink"}`}
+            >
+                <Icon className="h-5 w-5" />
+                <span>Sent keys</span>
             </Button>
         );
     }
@@ -404,9 +425,10 @@ const Keyboard = ({ listenerRef, deviceStatus }) => {
             {/* Command History Container Styling */}
             <div className="rounded-lg bg-ink px-2 py-2 mt-4 min-h-12 w-full max-w-full overflow-x-hidden">
                 {/* Command History Container Function */}
-                <div className="flex flex-nowrap space-x-2">
+                <div className="flex flex-nowrap items-center gap-2">
                     <ShowKeyboardButton/>
-                    {history.map((entry) => (
+                    <ShowHistoryButton/>
+                    {showHistory && history.map((entry) => (
                         <div
                             key={entry.id}
                             className={`px-2 py-1 flex items-center justify-center text-sm font-bold rounded ${backgroundColor} animate-fadeout`}
