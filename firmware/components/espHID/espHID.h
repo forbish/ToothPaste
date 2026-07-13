@@ -7,7 +7,8 @@
 #define USB_PRODUCT        "ToothPaste Receiver"
 #define USB_SERIAL         "" // Empty string for MAC adddress
 
-#define SLOWMODE_DELAY_MS 5
+#define HID_FAST_DELAY_MS 5
+#define SLOWMODE_DELAY_MS 25
 
 #ifndef HID_H
 #define HID_H

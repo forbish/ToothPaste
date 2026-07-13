@@ -65,7 +65,7 @@ void bleSetup(SecureSession* session);
 void packetTask(void* params);
 void generateSharedSecret(toothpaste_DataPacket* packet, SecureSession* session);
 void authenticateClient(toothpaste_DataPacket* packet, SecureSession* session);
-void decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
+bool decryptSendString(toothpaste_DataPacket* packet, SecureSession* session);
 void notifyResponsePacket(toothpaste_ResponsePacket_ResponseType responseType, const uint8_t* challengeData, size_t challengeDataLen);
 
 #endif // BLE_H

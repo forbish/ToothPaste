@@ -10,7 +10,7 @@
 #include "IDFHIDSystemControl.h"
 #include <algorithm>
 
-static const char* TAG = "ESP_HID";
+static const char* HID_TAG = "ESP_HID";
 static const TickType_t HID_QUEUE_SEND_TIMEOUT = pdMS_TO_TICKS(750);
 
 // TODO: tud_hid_report_complete_cb is commented out below. Without it, SendReport
@@ -31,6 +31,7 @@ static const TickType_t HID_QUEUE_SEND_TIMEOUT = pdMS_TO_TICKS(750);
 typedef struct {
   char data[MAX_QUEUE_STRING_LEN];
   uint8_t length;
+  bool slowMode;
 } QueueStringItem;
 
 QueueHandle_t reportQueue = xQueueCreate(18, sizeof(QueueStringItem)); // Queue to manage HID inputs
@@ -65,12 +66,13 @@ size_t sendStringSlow(const char *str, int delayms) {
   for (size_t i = 0; str[i] != '\0'; i++) {
     char ch = str[i];
 
-    keyboard0.print(ch);  // Send single character
-    //keyboard1.print(ch);  // Send single character
+    if (keyboard0.press(ch)) {
+      vTaskDelay(pdMS_TO_TICKS(delayms));
+      sentCount++;
+    }
 
-    vTaskDelay(pdMS_TO_TICKS(delayms)); // Delay between characters
-    sentCount++;
     keyboard0.releaseAll(); // Release all keys to avoid sticky keys
+    vTaskDelay(pdMS_TO_TICKS(delayms));
   }
 
   return sentCount;
@@ -83,9 +85,10 @@ bool sendString(const char *str, bool slowMode)
   strncpy(item.data, str, MAX_QUEUE_STRING_LEN - 1);
   item.data[MAX_QUEUE_STRING_LEN - 1] = '\0';
   item.length = strnlen(item.data, MAX_QUEUE_STRING_LEN - 1);
+  item.slowMode = slowMode;
 
   if (xQueueSend(reportQueue, &item, HID_QUEUE_SEND_TIMEOUT) != pdTRUE) {
-    ESP_LOGW(TAG, "HID report queue full; dropping keyboard string");
+    ESP_LOGW(HID_TAG, "HID report queue full; dropping keyboard string");
     return false;
   }
 
@@ -100,9 +103,10 @@ bool sendString(const char *str, uint8_t stringLen, bool slowMode)
   memcpy(item.data, str, copyLen);
   item.data[copyLen] = '\0';
   item.length = copyLen;
+  item.slowMode = slowMode;
 
   if (xQueueSend(reportQueue, &item, HID_QUEUE_SEND_TIMEOUT) != pdTRUE) {
-    ESP_LOGW(TAG, "HID report queue full; dropping keyboard string");
+    ESP_LOGW(HID_TAG, "HID report queue full; dropping keyboard string");
     return false;
   }
 
@@ -134,10 +138,10 @@ void stringTest(){
 void sendKeycode(uint8_t* encodedKeys, bool slowMode, bool autoRelease) {
   // autoRelease parameter is currently unused; releaseAll() always fires.
   keyboard0.sendKeycode(encodedKeys, 6);
-  if (slowMode) {
-    vTaskDelay(pdMS_TO_TICKS(SLOWMODE_DELAY_MS));
-  }
+  const int delayms = slowMode ? SLOWMODE_DELAY_MS : HID_FAST_DELAY_MS;
+  vTaskDelay(pdMS_TO_TICKS(delayms));
   keyboard0.releaseAll();
+  vTaskDelay(pdMS_TO_TICKS(delayms));
 }
 
 // Move the mouse by dx and dy, with optional left/right click states
@@ -253,7 +257,8 @@ void keyboardTask(void* params)
   
   while (keyboardStarted) {
     if(xQueueReceive(reportQueue, &item, portMAX_DELAY) == pdTRUE){
-      sendStringSlow(item.data, SLOWMODE_DELAY_MS);
+      const int delayms = item.slowMode ? SLOWMODE_DELAY_MS : HID_FAST_DELAY_MS;
+      sendStringSlow(item.data, delayms);
     }
   }
   // Task exits gracefully when flag is set to false
