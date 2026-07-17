@@ -6,6 +6,7 @@
 **/.cache
 **/.vite
 firmware/build
+firmware/build-docker
 firmware/managed_components
 firmware/components/esp-cryptoauthlib
 hardware
