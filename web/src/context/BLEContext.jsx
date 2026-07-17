@@ -44,6 +44,23 @@ export function BLEProvider({ children }) {
     
     const { loadKeys, createEncryptedPackets } = useContext(ECDHContext);
     const readyToReceive = useRef({ promise: null, resolve: null });
+    const sendChain = useRef(Promise.resolve());
+
+    const waitForReceiverReady = async (timeoutMs = 750) => {
+        readyToReceive.current.promise = new Promise((resolve) => {
+            readyToReceive.current.resolve = resolve;
+        });
+
+        let timeoutId;
+        const timeout = new Promise((resolve) => {
+            timeoutId = setTimeout(resolve, timeoutMs);
+        });
+
+        await Promise.race([readyToReceive.current.promise, timeout]);
+        clearTimeout(timeoutId);
+        readyToReceive.current.promise = null;
+        readyToReceive.current.resolve = null;
+    };
 
     // Send a text string as a byte array without encryption
     const sendUnencrypted = async (inputString) => {
@@ -62,6 +79,7 @@ export function BLEProvider({ children }) {
     const sendEncrypted = async (inputPayload, prefix=0) => {
         if (!pktCharacteristic) return;
 
+        const sendTask = sendChain.current.then(async () => {
         // Create a packet queue to hold encrypted packets before sending
         const packetQueue = new PacketQueue();
         
@@ -88,10 +106,13 @@ export function BLEProvider({ children }) {
                     const packet = await packetQueue.dequeue();
                     if (packet === null) break;
                     
+                    const receiverReady = waitForReceiverReady();
+
                     // Each packet is a ToothPaste DataPacket object with encryptedData component
                     await pktCharacteristic.writeValueWithoutResponse(
                         toBinary(ToothPacketPB.DataPacketSchema, packet)
                     );
+                    await receiverReady;
                 }
             })();
 
@@ -101,6 +122,10 @@ export function BLEProvider({ children }) {
         } catch (error) {
             console.error("Error sending encrypted packet", error);
         }
+        });
+
+        sendChain.current = sendTask.catch(() => {});
+        return sendTask;
     };
 
     // Try to load the self public key from storage and send it unencrypted
