@@ -2,6 +2,7 @@
 #include <nvs_flash.h>
 #include <psa/crypto.h>
 #include <esp_timer.h>
+#include <vector>
 
 #include "esp_log.h"
 #include "SecureSession.h"
@@ -12,6 +13,56 @@
 // USE_SOFTWARE_CRYPTO is injected by CMakeLists.txt based on CONFIG_TOOTHPASTE_SOFTWARE_CRYPTO
 static const char* TAG = "SESSION";
 
+static int hmacSha256(
+    const uint8_t* key,
+    size_t key_len,
+    const uint8_t* first,
+    size_t first_len,
+    const uint8_t* second,
+    size_t second_len,
+    const uint8_t* third,
+    size_t third_len,
+    uint8_t output[32])
+{
+    const psa_algorithm_t algorithm = PSA_ALG_HMAC(PSA_ALG_SHA_256);
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_HMAC);
+    psa_set_key_bits(&attributes, key_len * 8);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_SIGN_MESSAGE);
+    psa_set_key_algorithm(&attributes, algorithm);
+
+    psa_key_id_t key_id = 0;
+    psa_status_t status = psa_import_key(&attributes, key, key_len, &key_id);
+    psa_reset_key_attributes(&attributes);
+    if (status != PSA_SUCCESS) {
+        return (int)status;
+    }
+
+    psa_mac_operation_t operation = PSA_MAC_OPERATION_INIT;
+    size_t output_len = 0;
+    status = psa_mac_sign_setup(&operation, key_id, algorithm);
+    if (status == PSA_SUCCESS && first_len > 0) {
+        status = psa_mac_update(&operation, first, first_len);
+    }
+    if (status == PSA_SUCCESS && second_len > 0) {
+        status = psa_mac_update(&operation, second, second_len);
+    }
+    if (status == PSA_SUCCESS && third_len > 0) {
+        status = psa_mac_update(&operation, third, third_len);
+    }
+    if (status == PSA_SUCCESS) {
+        status = psa_mac_sign_finish(&operation, output, 32, &output_len);
+    } else {
+        psa_mac_abort(&operation);
+    }
+    psa_destroy_key(key_id);
+
+    if (status != PSA_SUCCESS) {
+        return (int)status;
+    }
+    return output_len == 32 ? 0 : -1;
+}
+
 psa_key_id_t private_key_id = 0;  // Stores the ECDH private key ID
 Preferences preferences; // Preferences for storing data
 
@@ -20,7 +71,6 @@ SecureSession::SecureSession() : sharedReady(false), aesKeyReady(false)
 {
     // PSA Crypto initialization handled in init() method
     private_key_id = 0;
-    mbedtls_gcm_init(&gcm);
     memset(sharedSecret, 0, ENC_KEYSIZE);
     memset(aesKey, 0, ENC_KEYSIZE);
 }
@@ -38,8 +88,6 @@ SecureSession::~SecureSession()
     memset(sharedSecret, 0, ENC_KEYSIZE);
     memset(aesKey, 0, ENC_KEYSIZE);
     aesKeyReady = false;
-
-    mbedtls_gcm_free(&gcm);
 }
 
 // Initialize PSA Crypto subsystem
@@ -441,23 +489,44 @@ int SecureSession::encrypt(
         return -1;
     }
 
-    // Use the session AES key for encryption
-    mbedtls_gcm_init(&gcm);
-    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, aesKey, ENC_KEYSIZE * 8);
-    if (ret != 0)
-        return ret;
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attributes, ENC_KEYSIZE * 8);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_ENCRYPT);
+    psa_set_key_algorithm(&attributes, PSA_ALG_GCM);
 
-    // Generate ciphertext using GCM to ensure data integrity
-    ret = mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT,
-        plaintext_len,
-        iv, IV_SIZE,
-        nullptr, 0, // no additional data
+    psa_key_id_t key_id = 0;
+    status = psa_import_key(&attributes, aesKey, ENC_KEYSIZE, &key_id);
+    psa_reset_key_attributes(&attributes);
+    if (status != PSA_SUCCESS) {
+        ESP_LOGE(TAG, "Failed to import AES key for encrypt: %ld", (long)status);
+        return -1;
+    }
+
+    std::vector<uint8_t> encrypted(plaintext_len + TAG_SIZE);
+    size_t encrypted_len = 0;
+    status = psa_aead_encrypt(
+        key_id,
+        PSA_ALG_GCM,
+        iv,
+        IV_SIZE,
+        nullptr,
+        0,
         plaintext,
-        ciphertext,
-        TAG_SIZE,
-        tag);
-    mbedtls_gcm_free(&gcm);
-    return ret;
+        plaintext_len,
+        encrypted.data(),
+        encrypted.size(),
+        &encrypted_len);
+    psa_destroy_key(key_id);
+
+    if (status != PSA_SUCCESS || encrypted_len != plaintext_len + TAG_SIZE) {
+        ESP_LOGE(TAG, "AES-GCM encrypt failed: %ld len=%u", (long)status, (unsigned)encrypted_len);
+        return -1;
+    }
+
+    memcpy(ciphertext, encrypted.data(), plaintext_len);
+    memcpy(tag, encrypted.data() + plaintext_len, TAG_SIZE);
+    return 0;
 }
 
 // Decrypt an encrypted string
@@ -469,26 +538,46 @@ int SecureSession::decrypt(
     uint8_t* plaintext_out,
     const char* base64pubKey)
 {
-    // Use the session AES key for decryption
-    mbedtls_gcm_init(&gcm);
-    int ret = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, aesKey, ENC_KEYSIZE * 8);
-    if (ret != 0)
-        return ret;
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&attributes, ENC_KEYSIZE * 8);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_DECRYPT);
+    psa_set_key_algorithm(&attributes, PSA_ALG_GCM);
 
-    // Decrypt the ciphertext using the AES key
-    ret = mbedtls_gcm_auth_decrypt(&gcm,
+    psa_key_id_t key_id = 0;
+    psa_status_t status = psa_import_key(&attributes, aesKey, ENC_KEYSIZE, &key_id);
+    psa_reset_key_attributes(&attributes);
+    if (status != PSA_SUCCESS) {
+        ESP_LOGE(TAG, "Failed to import AES key for decrypt: %ld", (long)status);
+        return -1;
+    }
+
+    std::vector<uint8_t> encrypted(ciphertext_len + TAG_SIZE);
+    memcpy(encrypted.data(), ciphertext, ciphertext_len);
+    memcpy(encrypted.data() + ciphertext_len, tag, TAG_SIZE);
+
+    size_t plaintext_len = 0;
+    status = psa_aead_decrypt(
+        key_id,
+        PSA_ALG_GCM,
+        iv,
+        IV_SIZE,
+        nullptr,
+        0,
+        encrypted.data(),
+        encrypted.size(),
+        plaintext_out,
         ciphertext_len,
-        iv, IV_SIZE,
-        nullptr, 0,
-        tag,
-        TAG_SIZE,
-        ciphertext,
-        plaintext_out
-    );
-    mbedtls_gcm_free(&gcm);
+        &plaintext_len);
+    psa_destroy_key(key_id);
+
+    if (status != PSA_SUCCESS || plaintext_len != ciphertext_len) {
+        ESP_LOGE(TAG, "AES-GCM decrypt failed: %ld len=%u", (long)status, (unsigned)plaintext_len);
+        return -1;
+    }
 
     plaintext_out[ciphertext_len] = '\0';
-    return ret;
+    return 0;
 }
 
 // Decrypt a toothPaste_DataPacket and return the plaintext bytes in decrypted_out
@@ -629,17 +718,12 @@ int SecureSession::hkdf_sha256(const uint8_t* salt, size_t salt_len,
     const uint8_t* info, size_t info_len,
     uint8_t* okm, size_t okm_len)
 {
-    int ret = 0;
     uint8_t pre_key[32]; // SHA-256 output size
-
-    // Initialize the hashing context for mbedtls - use SHA256
-    const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    if (!md)
-        return -1;
 
     // IKM = Input Key Material
     // HKDF-Extract: pre_key = HMAC(salt, IKM) [IKM is shared secret in case of ECDH]
-    if ((ret = mbedtls_md_hmac(md, salt, salt_len, ikm, ikm_len, pre_key)) != 0)
+    int ret = hmacSha256(salt, salt_len, ikm, ikm_len, nullptr, 0, nullptr, 0, pre_key);
+    if (ret != 0)
         return ret;
 
     // HKDF-Expand
@@ -654,21 +738,9 @@ int SecureSession::hkdf_sha256(const uint8_t* salt, size_t salt_len,
 
     for (size_t i = 0; i < n; i++)
     {
-        // Create a new context instance for each iteration
-        mbedtls_md_context_t ctx;
-        mbedtls_md_init(&ctx);
-        mbedtls_md_setup(&ctx, md, 1); // HMAC
-
-        mbedtls_md_hmac_starts(&ctx, pre_key, hash_len);
-
-        // Update the temp key (t)
-        if (i != 0)
-            mbedtls_md_hmac_update(&ctx, t, t_len);
-
-        mbedtls_md_hmac_update(&ctx, info, info_len);
-        mbedtls_md_hmac_update(&ctx, &counter, 1);
-        mbedtls_md_hmac_finish(&ctx, t);
-        mbedtls_md_free(&ctx);
+        ret = hmacSha256(pre_key, hash_len, t, t_len, info, info_len, &counter, 1, t);
+        if (ret != 0)
+            return ret;
 
         size_t to_copy = (pos + hash_len > okm_len) ? (okm_len - pos) : hash_len;
         memcpy(okm + pos, t, to_copy);

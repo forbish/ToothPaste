@@ -2,9 +2,7 @@
 #include <string>
 #include <esp_log.h>
 #include <psa/crypto.h>
-#include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
-#include <mbedtls/sha256.h>
 #include <mbedtls/base64.h>
 
 #ifndef USE_SOFTWARE_CRYPTO
@@ -84,8 +82,6 @@ public:
 
 private:
 
-    // The gcm context 
-    mbedtls_gcm_context gcm;
     uint8_t sharedSecret[ENC_KEYSIZE]; // Shared secret buffer (RAM in software mode; stays in ATECC TempKey on hardware)
 
 #ifndef USE_SOFTWARE_CRYPTO
