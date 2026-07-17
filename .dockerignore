@@ -1,0 +1,11 @@
+.git
+.github
+**/node_modules
+**/dist
+**/build
+**/.cache
+**/.vite
+firmware/build
+firmware/managed_components
+firmware/components/esp-cryptoauthlib
+hardware
